@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+*.sqlite3
+
+# Node
+node_modules/
+.next/
+out/
+
+# Local configuration and build output
+.env
+.env.*
+!.env.example
+coverage/
+dist/
+build/

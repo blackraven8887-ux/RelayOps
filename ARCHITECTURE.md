@@ -27,9 +27,9 @@ The current vertical slice is narrower than the target architecture. Its single
 implemented scenario resolves a checked-in dependency graph and returns a
 deterministic impact preview. Experiment records are stored locally in SQLite.
 There is no queue, cloud integration, agent runtime, policy executor, or real
-telemetry. The UI calls the local API and labels the graph as modeled rather
-than observed; RelayOps API health is displayed separately from the modeled
-Public API outage.
+telemetry. The UI calls the local API and keeps its live process health on the
+Scenarios route, separate from synthetic incident previews shown in
+Experiments and Results. No external Public API is configured or monitored.
 
 ## Dependencies and version policy
 

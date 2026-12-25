@@ -80,13 +80,6 @@ const components = [
   { id: "primary-database", label: "Primary database", kind: "DATA", x: 716, y: 230 },
 ];
 
-const links = [
-  { from: "customer-dashboard", to: "edge-gateway" },
-  { from: "edge-gateway", to: "public-api" },
-  { from: "public-api", to: "primary-database" },
-  { from: "async-worker", to: "public-api" },
-];
-
 const positions = Object.fromEntries(components.map((component) => [component.id, component]));
 const apiUrl = process.env.NEXT_PUBLIC_RELAYOPS_API_URL ?? "http://127.0.0.1:8000";
 
@@ -106,9 +99,34 @@ function Icon({ children }: { children: React.ReactNode }) {
   return <span className="icon" aria-hidden="true">{children}</span>;
 }
 
+function DiagnosticResults({
+  checks,
+  checkedAt,
+  emptyMessage,
+}: {
+  checks: DiagnosticCheck[];
+  checkedAt: string | null;
+  emptyMessage: string;
+}) {
+  return (
+    <>
+      {checks.length === 0 && <div className="empty-state">{emptyMessage}</div>}
+      {checks.map((check) => (
+        <div className="diagnostic-row" key={check.id}>
+          <span className={`diagnostic-mark ${check.status}`}>{check.status === "passed" ? "✓" : check.status === "failed" ? "!" : "…"}</span>
+          <span className="diagnostic-copy"><strong>{check.label}</strong><small>{check.detail}</small></span>
+          {check.durationMs !== undefined && <span className="diagnostic-duration">{check.durationMs} ms</span>}
+          <span className={`diagnostic-state ${check.status}`}>{check.status.toUpperCase()}</span>
+        </div>
+      ))}
+      {checkedAt && <div className="diagnostic-updated">Last checked {formatDate(checkedAt)}</div>}
+    </>
+  );
+}
+
 const sectionLabels: Record<WorkspaceSection, string> = {
   overview: "Overview",
-  scenarios: "Scenarios",
+  scenarios: "API health",
   agents: "Agents",
   experiments: "Experiments",
   results: "Results",
@@ -120,7 +138,7 @@ const sectionLabels: Record<WorkspaceSection, string> = {
 
 const pageDescriptions: Record<WorkspaceSection, string> = {
   overview: "Your incident simulation workspace at a glance.",
-  scenarios: "Inspect the checked-in topology and run a safe modeled failure.",
+  scenarios: "Check the actual local API; simulated failures are kept separate.",
   agents: "Review the configured providers and execution boundary.",
   experiments: "Create and browse deterministic scenario preview runs.",
   results: "Inspect recorded modeled outputs, not benchmark scores.",
@@ -131,7 +149,6 @@ const pageDescriptions: Record<WorkspaceSection, string> = {
 };
 
 export default function Workspace({ section }: { section: WorkspaceSection }) {
-  const [preview, setPreview] = useState<Preview | null>(null);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
@@ -206,7 +223,6 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ scenario_id: "api-service-crash" }),
       });
-      setPreview(record.preview);
       setExperiments((current) => [record, ...current.filter((item) => item.id !== record.id)]);
       const report = await requestJson<SafetyReport>(
         `/api/v1/experiments/${record.id}/safety-report`,
@@ -225,9 +241,15 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
         id: "api-health",
         label: "RelayOps API health",
         run: async () => {
-          const health = await requestJson<{ status: string; mode: string }>("/api/v1/health");
-          if (health.status !== "ok") throw new Error(`API returned status "${health.status}".`);
-          return `Healthy · ${health.mode}.`;
+          try {
+            const health = await requestJson<{ status: string; mode: string }>("/api/v1/health");
+            if (health.status !== "ok") throw new Error(`API returned status "${health.status}".`);
+            setApiStatus("online");
+            return `Healthy · ${health.mode}.`;
+          } catch (healthError) {
+            setApiStatus("offline");
+            throw healthError;
+          }
         },
       },
       {
@@ -344,7 +366,7 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
         <div className="nav-label">OPERATIONS</div>
         <nav className="navigation" aria-label="Main navigation">
           {navLink("overview", "Overview", "◫")}
-          {navLink("scenarios", "Scenarios", "◈", scenarios.length)}
+          {navLink("scenarios", "API health", "◈")}
           {navLink("agents", "Agents", "⌘", agentStatus?.configured_agents.length ?? 0)}
           {navLink("experiments", "Experiments", "⟳", experiments.length)}
           {navLink("results", "Results", "▤", experiments.length)}
@@ -382,10 +404,10 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
               <h1>{section === "overview" ? "Good morning, operator" : sectionLabels[section]}<span className="period">.</span></h1>
               <p>{section === "overview" ? "Your incident simulation workspace at a glance." : pageDescriptions[section]}</p>
             </div>
-            {(section === "overview" || section === "scenarios" || section === "experiments") && (
+            {(section === "overview" || section === "experiments") && (
               <button className="primary-button" onClick={runPreview} disabled={pending}>
                 <span className="play">{pending ? "◌" : "▶"}</span>
-                {pending ? "Saving preview…" : section === "scenarios" ? "Preview modeled failure" : "Run safe preview"}
+                {pending ? "Saving preview…" : "Run safe preview"}
                 <span className="button-shortcut">↗</span>
               </button>
             )}
@@ -393,95 +415,44 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
 
           {error && <div className="error-banner" role="alert">{error} Check the local API at {apiUrl}.</div>}
 
-          {section === "scenarios" && <><div className="notice">
-            <span className="notice-icon">i</span>
-            <span><strong>Scenario fixture, not live telemetry.</strong> A red Public API node appears only during an explicitly run failure preview. The RelayOps API indicator above checks the actual local API and is currently {apiStatus}.</span>
-            <span className="notice-tag">NO CLOUD CONNECTION</span>
-          </div>
-
-          <div className="section-head" id="scenarios">
-            <div><h2>Dependency map</h2><p>{scenarios[0]?.name ?? "Loading scenarios"} <span className="scenario-tag">IMPLEMENTED SCENARIO</span></p><p>{scenarios[0]?.description ?? "Loading scenario details"} Target: {scenarios[0]?.target_component ?? "—"}</p></div>
-            <div className="section-actions">
-              {preview && <button className="subtle-button" onClick={() => setPreview(null)}>Clear active preview</button>}
-              <button className="subtle-button" onClick={runPreview} disabled={pending}>↻ &nbsp;{preview ? "Replay modeled failure" : "Preview modeled failure"}</button>
-            </div>
-          </div>
-
-          <div className="overview-grid">
-            <section className="panel topology-panel">
-              <div className="panel-header">
-                <div className="panel-title"><span className="panel-icon purple">⌘</span><span><strong>Application topology</strong><small>Static scenario fixture · v1.0.0</small></span></div>
-                <div className="map-legend"><span><i className="legend-dot critical" />Critical path</span><span><i className="legend-dot dependency" />Dependency</span></div>
-              </div>
-              <div className="graph-wrap">
-                <svg className="edges" viewBox="0 0 860 330" preserveAspectRatio="none" aria-label="Modeled service dependency graph">
-                  <defs>
-                    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#3b4052" /></marker>
-                    <marker id="arrow-critical" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#9878ff" /></marker>
-                  </defs>
-                  {links.map((link) => {
-                    const from = positions[link.from as keyof typeof positions];
-                    const to = positions[link.to as keyof typeof positions];
-                    const critical = preview?.critical_path.includes(link.from) && preview.critical_path.includes(link.to);
-                    const x1 = from.x + 132;
-                    const y1 = from.y + 38;
-                    const x2 = to.x;
-                    const y2 = to.y + 38;
-                    const middle = (x1 + x2) / 2;
-                    return <path key={`${link.from}-${link.to}`} d={`M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${x2} ${y2}`} className={critical ? "edge critical-edge" : "edge"} markerEnd={critical ? "url(#arrow-critical)" : "url(#arrow)"} />;
-                  })}
-                </svg>
-                {components.map((component) => {
-                  const affected = preview?.impacted_components.includes(component.id) ?? false;
-                  const failed = preview?.target_component === component.id;
-                  const status = failed
-                    ? "Modeled failure"
-                    : affected
-                      ? "Potential impact"
-                      : component.id === "public-api"
-                        ? "Fixture · not monitored"
-                        : "No impact modeled";
-                  return (
-                    <div key={component.id} className={`node ${affected ? "affected" : ""} ${failed ? "failed" : ""}`} style={{ left: `${(component.x / 860) * 100}%`, top: `${(component.y / 330) * 100}%` }}>
-                      <span className="node-kind">{component.kind}</span>
-                      <strong>{component.label}</strong>
-                      <span className="node-status"><i className={`dot ${failed ? "red" : affected ? "amber" : "slate"}`} />{status}</span>
-                    </div>
-                  );
-                })}
-                {!preview && <div className="graph-placeholder">Run the safe preview to resolve modeled impact</div>}
-              </div>
-              <div className="graph-footer"><span><span className="footer-dot" />{preview ? `${preview.impacted_components.length} modeled components affected` : "No preview run yet"}</span><span>5 components <b>·</b> 4 dependencies</span></div>
-            </section>
-
-            <section className="panel impact-panel">
-              <div className="panel-header"><div className="panel-title"><span className="panel-icon amber-icon">⌁</span><span><strong>Blast radius</strong><small>{preview ? "Scenario preview result" : "Awaiting scenario preview"}</small></span></div><span className={`risk-pill ${preview ? "high-risk" : "idle-risk"}`}>{preview ? `${preview.risk_level.toUpperCase()} FIXTURE RISK` : "NOT EVALUATED"}</span></div>
-              <div className="impact-content">
-                <div className="impact-intro"><span className="impact-symbol">!</span><span><strong>{preview ? "Modeled Public API unavailable" : "No active simulation"}</strong><small>{preview ? "Simulated failure · public-api" : "Run a preview to evaluate this scenario"}</small></span></div>
-                <div className="impact-metric"><span>Potentially affected</span><strong>{preview ? preview.impacted_components.length : "—"} <small>components</small></strong></div>
-                <div className="impact-list-label">MODELED BLAST RADIUS</div>
-                <div className="impact-list">
-                  {(preview?.impacted_components ?? []).map((componentId) => <div key={componentId}><span className="impact-list-dot" /><span>{positions[componentId as keyof typeof positions]?.label ?? componentId}</span><span className="impact-type">{componentId === preview?.target_component ? "FAILED" : "DEPENDENT"}</span></div>)}
-                  {!preview && <div className="empty-impact">Impacted components will appear here.</div>}
+          {section === "scenarios" && (
+            <div className="workspace-section api-health-page">
+              <section className="panel api-health-card">
+                <div className={`api-health-indicator ${apiStatus}`}><i /></div>
+                <div className="api-health-copy">
+                  <span className="feature-kicker">LIVE LOCAL SERVICE CHECK</span>
+                  <h2>RelayOps API</h2>
+                  <p>{apiStatus === "online" ? "The local API health endpoint is responding." : apiStatus === "offline" ? "The local API health endpoint is not responding." : "Checking the local API health endpoint…"}</p>
+                  <code>GET {apiUrl.replace(/\/+$/, "")}/api/v1/health</code>
                 </div>
-                {preview && <div className="critical-callout"><span>↗</span><span><small>CRITICAL PATH</small><strong>{preview.critical_path.map((id) => positions[id as keyof typeof positions]?.label ?? id).join(" → ")}</strong></span></div>}
+                <span className={`diagnostic-state ${apiStatus === "online" ? "passed" : apiStatus === "offline" ? "failed" : "checking"}`}>
+                  {apiStatus === "online" ? "ONLINE" : apiStatus === "offline" ? "OFFLINE" : "CHECKING"}
+                </span>
+              </section>
+              <section>
+                <div className="section-head">
+                  <div><h2>API diagnostics</h2><p>Read-only checks against the local RelayOps API</p></div>
+                  <button className="subtle-button" onClick={() => void runApiDiagnostics()} disabled={diagnosticsRunning}>
+                    {diagnosticsRunning ? "Checking…" : "Run API checks"}
+                  </button>
+                </div>
+                <div className="panel diagnostic-panel">
+                  <p className="diagnostic-disclaimer">Checks health, scenario resolution, preview safety and local data routes. No external API or infrastructure is probed.</p>
+                  <DiagnosticResults checks={diagnostics} checkedAt={diagnosticsRunAt} emptyMessage="Run checks to verify the local API. The preview probe is stateless and executes no actions." />
+                </div>
+              </section>
+              <div className="panel settings-note">
+                <strong>Simulated failures are separate from live service health</strong>
+                <p>Incident previews are synthetic examples and do not change or monitor the API. Use Experiments to review modeled preview records.</p>
+                <Link className="record-link" href="/experiments">Open experiments ↗</Link>
               </div>
-              <div className="impact-foot"><span className="dot green" />{preview ? "Preview only · no actions executed" : "No infrastructure connected"}</div>
-            </section>
-          </div>
-
-          <div className="section-head health-heading"><div><h2>Environment overview</h2><p>Connection and readiness status</p></div><span className="updated-label">LOCAL DEVELOPMENT ENVIRONMENT</span></div>
-          <div className="health-grid">
-            <article className="panel health-card"><div className="health-top"><span className="health-icon blue">⌘</span><span className="status-pill neutral"><i /> FIXTURES ONLY</span></div><span className="health-label">CODE &amp; SERVICES</span><strong className="health-value">1 <small>scenario</small></strong><span className="health-note">One deterministic preview is implemented</span><div className="health-bottom"><span>Next: add tested scenarios</span><span className="arrow-up">↗</span></div></article>
-            <article className="panel health-card"><div className="health-top"><span className="health-icon cyan">☁</span><span className="status-pill disabled"><i /> DISABLED</span></div><span className="health-label">CLOUD CONNECTIONS</span><strong className="health-value">0 <small>providers</small></strong><span className="health-note">No cloud account or live telemetry linked</span><div className="health-bottom"><span>Secure by default</span><span className="shield">⬡</span></div></article>
-            <article className="panel health-card"><div className="health-top"><span className="health-icon green-icon">▥</span><span className="status-pill preview-pill"><i /> PREVIEW MODE</span></div><span className="health-label">BUSINESS IMPACT</span><strong className="health-value">— <small>not measured</small></strong><span className="health-note">No benchmark results or measured outcomes</span><div className="health-bottom"><span>Modeled paths only</span><span className="trend">◇</span></div></article>
-          </div>
-          </>}
+            </div>
+          )}
 
           {section === "overview" && (
             <>
               <div className="summary-grid">
-                <article className="panel summary-card"><span className="feature-kicker">SCENARIOS</span><strong>{scenarios.length}</strong><small>Implemented locally</small><Link href="/scenarios">Open scenarios ↗</Link></article>
+                <article className="panel summary-card"><span className="feature-kicker">SCENARIO FIXTURES</span><strong>{scenarios.length}</strong><small>Synthetic examples only</small><Link href="/experiments">Review previews ↗</Link></article>
                 <article className="panel summary-card"><span className="feature-kicker">EXPERIMENTS</span><strong>{experiments.length}</strong><small>Saved preview runs</small><Link href="/experiments">Browse experiments ↗</Link></article>
                 <article className="panel summary-card"><span className="feature-kicker">AGENT EXECUTION</span><strong>{agentStatus?.execution_enabled ? "Enabled" : "Disabled"}</strong><small>{agentStatus?.configured_agents.length ?? 0} providers configured</small><Link href="/agents">Agent settings ↗</Link></article>
                 <article className="panel summary-card"><span className="feature-kicker">RELAYOPS API</span><strong className={`summary-status ${apiStatus}`}>{apiStatus.toUpperCase()}</strong><small>Local API process health</small><Link href="/settings">Connection settings ↗</Link></article>
@@ -668,17 +639,8 @@ export default function Workspace({ section }: { section: WorkspaceSection }) {
                   </button>
                 </div>
                 <div className="panel diagnostic-panel">
-                  <p className="diagnostic-disclaimer">Checks health, scenario resolution, preview safety and local data routes. The red Public API graph node is only a fixture; no external API or infrastructure is probed.</p>
-                  {diagnostics.length === 0 && <div className="empty-state">Run checks to test the local API. The preview check is stateless and does not save an experiment.</div>}
-                  {diagnostics.map((check) => (
-                    <div className="diagnostic-row" key={check.id}>
-                      <span className={`diagnostic-mark ${check.status}`}>{check.status === "passed" ? "✓" : check.status === "failed" ? "!" : "…"}</span>
-                      <span className="diagnostic-copy"><strong>{check.label}</strong><small>{check.detail}</small></span>
-                      {check.durationMs !== undefined && <span className="diagnostic-duration">{check.durationMs} ms</span>}
-                      <span className={`diagnostic-state ${check.status}`}>{check.status.toUpperCase()}</span>
-                    </div>
-                  ))}
-                  {diagnosticsRunAt && <div className="diagnostic-updated">Last checked {formatDate(diagnosticsRunAt)}</div>}
+                  <p className="diagnostic-disclaimer">Checks the live local API and its read-only routes. No external API or infrastructure is probed.</p>
+                  <DiagnosticResults checks={diagnostics} checkedAt={diagnosticsRunAt} emptyMessage="Run checks to test the local API. The preview check is stateless and does not save an experiment." />
                 </div>
               </section>
               <section className="workspace-section settings-grid">

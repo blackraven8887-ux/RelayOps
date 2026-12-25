@@ -18,10 +18,11 @@ reviewing modeled dependency impact.
   dependency path from a fixed topology.
 - The preview is deterministic and read-only; repeating it returns the same
   result.
-- A Next.js dashboard displays the topology, critical path and modeled blast
-  radius, and separates the real local API health indicator from the modeled
-  Public API outage.
-- A public landing page and separate Overview, Scenarios, Agents, Experiments,
+- The Scenarios route reports live local RelayOps API health and can check the
+  health, scenario, preview, agent, experiment and safety-report endpoints.
+- Simulated incident previews are separate from live service health and remain
+  available through Experiments; they never contact an external Public API.
+- A public landing page and separate Overview, API Health, Agents, Experiments,
   Results, History, Safety Reports, Profile and Settings routes keep those
   areas distinct.
 - Safe preview runs are saved to a local SQLite database and appear in
@@ -104,7 +105,8 @@ web/       Next.js dashboard
 ARCHITECTURE.md  Proposed architecture and technical risk record
 ```
 
-The dashboard routes are `/`, `/dashboard`, `/scenarios`, `/agents`,
+The dashboard routes are `/`, `/dashboard`, `/scenarios` (live local API
+health), `/agents`,
 `/experiments`, `/results`, `/history`, `/safety-reports`, `/profile`,
 `/settings`, `/login` and `/logout`.
 

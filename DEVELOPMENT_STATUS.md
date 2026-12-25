@@ -7,20 +7,21 @@ Updated: 2026-12-25
 - Established a `web/` + `api/` monorepo foundation and documented architecture,
   dependency ranges and technical risks.
 - Added a deterministic, read-only public API service-crash preview.
-- Added a dark-first RelayOps dashboard for modeled topology, critical path and
-  blast-radius previews.
+- Added a dark-first RelayOps dashboard for live local API diagnostics and
+  modeled experiment results.
 - Added local SQLite persistence for preview experiments, plus Agents,
   Experiments, Results, History and Safety Reports dashboard sections.
-- Added separate landing, dashboard, scenario, profile and settings routes.
+- Added separate landing, dashboard, API health, profile and settings routes.
 - Added login/logout screens that clearly report authentication is unavailable;
   no fake Google identity or local credential storage is used.
-- Added an explicit RelayOps API health indicator, separate from the modeled
-  Public API service failure in the scenario graph.
+- Added explicit RelayOps API health indicators and diagnostics, separate
+  from synthetic Public API failure previews.
 - Added one-click read-only diagnostics for the health, scenario, preview,
   agent, experiment and safety-report API routes.
-- Saved failure previews remain in history but no longer appear as an active
-  outage when the dashboard opens; active previews can be cleared from the
-  scenario view.
+- Replaced the Scenarios landing view's simulated outage topology with live
+  local API health and diagnostics; synthetic failures remain in Experiments.
+- Saved failure previews remain in history and never appear as an active
+  outage on the live API health page.
 - Made the top-right RelayOps mark return to the public home page and added a
   clearly local-only Ministry profile label with sign-in and sign-out links.
 - Added initial API tests and community/security documentation.
@@ -57,8 +58,8 @@ Updated: 2026-12-25
   and session management are not configured.
 - The diagnostics test only the local RelayOps API. The Public API scenario is
   illustrative fixture data; no external API or infrastructure is probed.
-- The Public API topology node is not connected to a monitored external
-  service. A red state is shown only for an explicitly active failure preview.
+- The Public API failure scenario is not connected to a monitored external
+  service; its impact is synthetic and only appears in experiment results.
 - The API has no authentication and its CORS allowlist is for local development
   only; it must not be exposed as a production service as-is.
 - Python direct dependencies have compatible version ranges but no
@@ -82,9 +83,8 @@ Updated: 2026-12-25
 - The Settings diagnostics were run against the live local API: all six checks
   passed, including a read-only preview reporting four modeled impacts and
   zero executed actions.
-- Verified the scenario UI starts without an active failure, displays the
-  modeled red state only after an explicit preview, and returns to neutral
-  when the active preview is cleared.
+- Verified the Scenarios route shows the actual local API health and no
+  simulated failure graph; the six read-only API diagnostics all pass.
 - No cloud integrations, agent execution, sandbox isolation, production
   database, background queue or benchmark evaluation has been implemented.
   SQLite is used only for local preview records.

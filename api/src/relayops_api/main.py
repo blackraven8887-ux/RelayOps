@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from relayops_api.scenarios import (
     Preview,
@@ -14,10 +14,16 @@ from relayops_api.scenarios import (
     resolve_preview,
 )
 from relayops_api.storage import (
+    DuplicateAccountError,
     ExperimentRecord,
+    LocalAccount,
+    ReplayMismatchError,
+    authenticate_local_account,
+    create_local_account,
     create_experiment,
     get_experiment,
     list_experiments,
+    replay_experiment,
 )
 
 app = FastAPI(
@@ -39,6 +45,33 @@ class PreviewRequest(BaseModel):
     scenario_id: str
 
 
+class LocalAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=128)
+    name: str | None = Field(default=None, max_length=80)
+
+
+class LocalAccountResponse(BaseModel):
+    id: str
+    email: EmailStr
+    name: str
+
+
+class SimulationEventResponse(BaseModel):
+    sequence: int
+    event_type: str
+    component_id: str | None
+    detail: str
+
+
+class ScorecardResponse(BaseModel):
+    status: Literal["not_scored"]
+    score: float | None
+    reason: str
+
+
 class PreviewResponse(BaseModel):
     scenario_id: str
     scenario_name: str
@@ -50,6 +83,9 @@ class PreviewResponse(BaseModel):
     critical_path: list[str]
     executed_actions: list[str]
     message: str
+    event_trace: list[SimulationEventResponse]
+    fingerprint: str
+    scorecard: ScorecardResponse
 
 
 class ScenarioResponse(BaseModel):
@@ -65,6 +101,7 @@ class ScenarioResponse(BaseModel):
 class ExperimentResponse(BaseModel):
     id: str
     created_at: str
+    replay_of: str | None
     preview: PreviewResponse
 
 
@@ -96,8 +133,13 @@ def _experiment_response(record: ExperimentRecord) -> ExperimentResponse:
     return ExperimentResponse(
         id=record.id,
         created_at=record.created_at,
+        replay_of=record.replay_of,
         preview=_preview_response(record.preview),
     )
+
+
+def _local_account_response(account: LocalAccount) -> LocalAccountResponse:
+    return LocalAccountResponse(id=account.id, email=account.email, name=account.name)
 
 
 def _safety_report(record: ExperimentRecord) -> SafetyReport:
@@ -129,6 +171,31 @@ def _safety_report(record: ExperimentRecord) -> SafetyReport:
 @app.get("/api/v1/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "mode": "local-preview"}
+
+
+@app.post(
+    "/api/v1/auth/register",
+    response_model=LocalAccountResponse,
+    status_code=201,
+)
+def register_local_account(request: LocalAccountRequest) -> LocalAccountResponse:
+    try:
+        account = create_local_account(
+            str(request.email),
+            request.password,
+            request.name,
+        )
+    except DuplicateAccountError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _local_account_response(account)
+
+
+@app.post("/api/v1/auth/login", response_model=LocalAccountResponse)
+def login_local_account(request: LocalAccountRequest) -> LocalAccountResponse:
+    account = authenticate_local_account(str(request.email), request.password)
+    if account is None:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    return _local_account_response(account)
 
 
 @app.get("/api/v1/agents", response_model=AgentStatusResponse)
@@ -186,6 +253,27 @@ def create_experiment_run(request: PreviewRequest) -> ExperimentResponse:
 @app.get("/api/v1/experiments/{experiment_id}", response_model=ExperimentResponse)
 def experiment(experiment_id: str) -> ExperimentResponse:
     record = get_experiment(experiment_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Experiment was not found")
+    return _experiment_response(record)
+
+
+@app.post(
+    "/api/v1/experiments/{experiment_id}/replay",
+    response_model=ExperimentResponse,
+    status_code=201,
+)
+def replay_experiment_run(experiment_id: str) -> ExperimentResponse:
+    try:
+        record = replay_experiment(experiment_id)
+    except UnknownScenarioError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="The saved scenario is no longer available for replay.",
+        ) from error
+    except ReplayMismatchError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
     if record is None:
         raise HTTPException(status_code=404, detail="Experiment was not found")
     return _experiment_response(record)

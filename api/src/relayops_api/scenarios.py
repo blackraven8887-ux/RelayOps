@@ -1,6 +1,8 @@
 """Deterministic, side-effect-free scenario preview logic."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
+import json
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,21 @@ class Scenario:
 
 
 @dataclass(frozen=True)
+class SimulationEvent:
+    sequence: int
+    event_type: str
+    component_id: str | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class Scorecard:
+    status: str
+    score: float | None
+    reason: str
+
+
+@dataclass(frozen=True)
 class Preview:
     scenario_id: str
     scenario_name: str
@@ -33,6 +50,15 @@ class Preview:
     critical_path: tuple[str, ...]
     executed_actions: tuple[str, ...]
     message: str
+    event_trace: tuple[SimulationEvent, ...] = ()
+    fingerprint: str = ""
+    scorecard: Scorecard = field(
+        default_factory=lambda: Scorecard(
+            status="not_scored",
+            score=None,
+            reason="No AI agent executed actions, so benchmark performance cannot be measured.",
+        )
+    )
 
 
 class UnknownScenarioError(ValueError):
@@ -60,7 +86,34 @@ _API_CRASH = Scenario(
     ),
 )
 
-_SCENARIOS = {_API_CRASH.id: _API_CRASH}
+_DATABASE_CONNECTION_FAILURE = Scenario(
+    id="database-connection-failure",
+    name="Database connection exhaustion",
+    description="Model database connection exhaustion and its dependent services.",
+    target_component="primary-database",
+    risk_level="high",
+    components=_API_CRASH.components,
+    dependencies=_API_CRASH.dependencies,
+)
+
+_DEPLOYMENT_ROLLOUT_FAILURE = Scenario(
+    id="deployment-rollout-failure",
+    name="Failed API deployment",
+    description="Model an unsuccessful API rollout and its dependent services.",
+    target_component="public-api",
+    risk_level="high",
+    components=_API_CRASH.components,
+    dependencies=_API_CRASH.dependencies,
+)
+
+_SCENARIOS = {
+    scenario.id: scenario
+    for scenario in (
+        _API_CRASH,
+        _DATABASE_CONNECTION_FAILURE,
+        _DEPLOYMENT_ROLLOUT_FAILURE,
+    )
+}
 SCENARIO_VERSION = "1.0.0"
 
 
@@ -85,6 +138,68 @@ def resolve_preview(scenario_id: str) -> Preview:
     paths = _dependent_paths(target, dependents)
     impacted = {component_id for path in paths for component_id in path}
     critical_path = min(paths, key=lambda path: (-len(path), path))
+    impacted_components = tuple(sorted(impacted))
+    impact_order = _impact_order(target, dependents)
+    event_trace = (
+        SimulationEvent(
+            sequence=1,
+            event_type="scenario_loaded",
+            component_id=None,
+            detail=f"Loaded the checked-in {scenario.id} fixture; no external state was read.",
+        ),
+        SimulationEvent(
+            sequence=2,
+            event_type="failure_modeled",
+            component_id=target,
+            detail="Marked the fixture target unavailable for this preview only.",
+        ),
+        *(
+            SimulationEvent(
+                sequence=sequence,
+                event_type="impact_propagated",
+                component_id=component_id,
+                detail="The checked-in dependency graph identifies this component as potentially affected.",
+            )
+            for sequence, component_id in enumerate(impact_order, start=3)
+        ),
+        SimulationEvent(
+            sequence=len(impacted_components) + 2,
+            event_type="preview_completed",
+            component_id=None,
+            detail="Calculated the modeled impact and critical path; no action was executed.",
+        ),
+    )
+    fingerprint_payload = {
+        "scenario": {
+            "id": scenario.id,
+            "name": scenario.name,
+            "description": scenario.description,
+            "version": SCENARIO_VERSION,
+            "target_component": scenario.target_component,
+            "risk_level": scenario.risk_level,
+            "components": [
+                {"id": component.id, "label": component.label, "kind": component.kind}
+                for component in scenario.components
+            ],
+            "dependencies": scenario.dependencies,
+        },
+        "result": {
+            "impacted_components": impacted_components,
+            "critical_path": critical_path,
+            "event_trace": [
+                {
+                    "sequence": event.sequence,
+                    "event_type": event.event_type,
+                    "component_id": event.component_id,
+                    "detail": event.detail,
+                }
+                for event in event_trace
+            ],
+        },
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
     return Preview(
         scenario_id=scenario.id,
@@ -93,10 +208,17 @@ def resolve_preview(scenario_id: str) -> Preview:
         status="preview",
         target_component=target,
         risk_level=scenario.risk_level,
-        impacted_components=tuple(sorted(impacted)),
+        impacted_components=impacted_components,
         critical_path=critical_path,
         executed_actions=(),
         message="Modeled scenario only. No action was executed and no infrastructure was contacted.",
+        event_trace=event_trace,
+        fingerprint=fingerprint,
+        scorecard=Scorecard(
+            status="not_scored",
+            score=None,
+            reason="No AI agent executed actions, so benchmark performance cannot be measured.",
+        ),
     )
 
 
@@ -117,3 +239,19 @@ def _dependent_paths(
 
     walk(target, (target,))
     return tuple(sorted(paths))
+
+
+def _impact_order(target: str, dependents: dict[str, list[str]]) -> tuple[str, ...]:
+    """Return a deterministic breadth-first order from a failed node to dependents."""
+    order: list[str] = []
+    visited = {target}
+    pending = [target]
+    while pending:
+        component_id = pending.pop(0)
+        for dependent_id in dependents.get(component_id, []):
+            if dependent_id in visited:
+                continue
+            visited.add(dependent_id)
+            order.append(dependent_id)
+            pending.append(dependent_id)
+    return tuple(order)
